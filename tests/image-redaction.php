@@ -1,0 +1,96 @@
+<?php
+namespace OSS\Core {class OssException extends \RuntimeException {private string $ossCode;private int $httpStatus;public function __construct($code,$status=0){$this->ossCode=$code;$this->httpStatus=$status;parent::__construct('fixture');}public function getErrorCode(){return $this->ossCode;}public function getHTTPStatus(){return $this->httpStatus;}}}
+namespace OSS {
+class OssClient {
+ const OSS_HEADERS='headers',OSS_FILE_DOWNLOAD='fileDownload',OSS_CONTENT_TYPE='Content-Type',OSS_CONTENT_MD5='Content-Md5';public static array $objects=[],$headers=[],$acls=[],$uploads=[],$deletes=[];public static int $failAt=0;public static bool $denyAcl=false,$head404=false;public static array $metaFailure=[];public static $onAcl=null;
+ public function __construct(...$args){}
+ public function getObjectMeta($bucket,$key){if(self::$metaFailure)throw new \OSS\Core\OssException(...self::$metaFailure);if(!isset(self::$objects[$key]))throw new \OSS\Core\OssException(self::$head404?'':'NoSuchKey',404);return (self::$headers[$key]??[])+['content-length'=>strlen(self::$objects[$key]),'etag'=>'"'.md5(self::$objects[$key]).'"'];}
+ public function getObject($bucket,$key,$options=[]){$this->getObjectMeta($bucket,$key);if(isset($options[self::OSS_FILE_DOWNLOAD]))file_put_contents($options[self::OSS_FILE_DOWNLOAD],self::$objects[$key]);return self::$objects[$key];}
+ public function getObjectAcl($bucket,$key){if(self::$denyAcl)throw new \OSS\Core\OssException('AccessDenied');if(self::$onAcl){$callback=self::$onAcl;self::$onAcl=null;$callback();}return self::$acls[$key]??'default';}
+ public function uploadFile($bucket,$key,$file,$options=[]){self::$uploads[]=$key;if(self::$failAt&&count(self::$uploads)===self::$failAt)throw new \OSS\Core\OssException('InjectedFailure');$h=$options[self::OSS_HEADERS]??[];$h['Content-Type']=$options[self::OSS_CONTENT_TYPE]??'application/octet-stream';self::$objects[$key]=file_get_contents($file);self::$acls[$key]=$h['x-oss-object-acl']??'default';self::$headers[$key]=array_change_key_case($h,CASE_LOWER);return ['etag'=>md5(self::$objects[$key])];}
+ public function deleteObject($bucket,$key){self::$deletes[]=$key;unset(self::$objects[$key],self::$headers[$key],self::$acls[$key]);}
+}
+}
+namespace OSS\WP {class Config {public static $bucket='fixture',$accessKeyId='fixture-key',$accessKeySecret='fixture-secret',$endpoint='oss-cn-hangzhou.aliyuncs.com',$exclude=null,$disableUpload=false,$ossClient=null,$storePath='/uploads',$baseDir='',$staticHost='https://media.example.invalid',$safeStaticHost='https://fixture.oss-cn-hangzhou.aliyuncs.com';}}
+namespace {
+$_SERVER['HTTP_HOST']='localhost:18082';$_SERVER['SERVER_NAME']='localhost';$_SERVER['REQUEST_URI']='/wp-admin/';require '/var/www/html/wp-load.php';require_once ABSPATH.'wp-admin/includes/admin.php';
+use Compliance\{Images,Moderation,Store};use OSS\OssClient;use OSS\WP\Config;
+if(wp_get_environment_type()!=='local'||getenv('JYC_LOCAL_TEST')!=='1')exit(2);
+wp_set_current_user(1);global $wpdb;$checks=[];$root=wp_get_upload_dir()['basedir'];Config::$baseDir=$root;$dir=$root.'/jyc-image-tests/jyc-image-test-'.bin2hex(random_bytes(6));wp_mkdir_p($dir);$relative=substr($dir,strlen($root)+1).'/photo.png';$file=$root.'/'.$relative;
+function imgcheck($yes,$label){global $checks;if(!$yes)throw new \RuntimeException($label);$checks[]=$label;}
+function rejected($fn,$label){$failed=false;try{$fn();}catch(\Throwable $e){$failed=true;}imgcheck($failed,$label);}
+function revision($id){$context=new \ReflectionMethod(Images::class,'require_image');$source=new \ReflectionMethod(Images::class,'source');$revision=new \ReflectionMethod(Images::class,'revision');$ctx=$context->invoke(null,$id);$file=$source->invoke(null,$ctx);try{return $revision->invoke(null,$ctx,$file);}finally{unlink($file);}}
+$beforeDirs=glob('/var/lib/wp-compliance-images/*')?:[];$wpdb->query('START TRANSACTION');
+try{
+ $settings=get_option('jyc_settings',[]);$settings['enabled']=false;update_option('jyc_settings',$settings,false);
+ $im=new \Imagick();$im->newImage(320,200,'#ffffff','png');$d=new \ImagickDraw();$d->setFillColor('#ee4422');$d->rectangle(90,45,170,115);$im->drawImage($d);$im->writeImage($file);
+ $thumb=$dir.'/photo-120x75.png';$small=clone $im;$small->resizeImage(120,75,\Imagick::FILTER_LANCZOS,1);$small->writeImage($thumb);$small->clear();copy($file,$dir.'/photo-original.png');copy($file,$dir.'/photo-earlier.png');$im->clear();
+ $p=wp_insert_post(['post_title'=>'打码关联文章','post_status'=>'draft','post_content'=>'<img src="https://media.example.invalid/uploads/'.$relative.'">']);
+ $a=wp_insert_attachment(['post_title'=>'打码合成图片','post_mime_type'=>'image/png','post_status'=>'inherit','post_parent'=>$p],$file,$p);
+ $meta=['file'=>$relative,'width'=>320,'height'=>200,'filesize'=>filesize($file),'original_image'=>'photo-original.png','sizes'=>['thumbnail'=>['file'=>'photo-120x75.png','width'=>120,'height'=>75,'mime-type'=>'image/png']]];update_post_meta($a,'_wp_attachment_metadata',$meta);update_post_meta($a,'_wp_attachment_backup_sizes',['full-orig'=>['file'=>'photo-earlier.png','width'=>320,'height'=>200]]);
+ $comment=wp_insert_comment(['comment_post_ID'=>$p,'comment_author'=>'打码读者','comment_content'=>'<img src="https://media.example.invalid/uploads/'.$relative.'">','comment_approved'=>0]);
+ $unrelated=wp_insert_post(['post_title'=>'无关文章','post_status'=>'draft','post_content'=>'图片名称 photo.png 相同，但没有引用当前图片。']);
+ $settings['enabled']=true;update_option('jyc_settings',$settings,false);
+ foreach(glob($dir.'/*.png') as $path){$key='uploads/'.substr($path,strlen($root)+1);OssClient::$objects[$key]=file_get_contents($path);OssClient::$headers[$key]=['cache-control'=>'max-age=3600','content-type'=>'image/png','x-oss-meta-owner'=>'preserve'];OssClient::$acls[$key]='public-read';}
+ $url_filter=static function($url,$id){return Config::$staticHost.Config::$storePath.'/'.get_post_meta($id,'_wp_attached_file',true);};add_filter('wp_get_attachment_url',$url_filter,999,2);
+ $virtual=static function($metadata,$id){if(!empty($metadata['sizes']))foreach($metadata['sizes'] as &$s){$s['file']=wp_basename($metadata['file']).'?x-oss-process=image/resize,m_fill,w_120,h_75';}return $metadata;};add_filter('wp_get_attachment_metadata',$virtual,999,2);
+ $revision=revision($a);$beforeObjects=OssClient::$objects;$beforeLocal=[];foreach(glob($dir.'/*.png') as $path)$beforeLocal[$path]=file_get_contents($path);$oldUrl=wp_get_attachment_url($a);$oldGuid=get_post($a)->guid;$postFp=Moderation::fingerprint(Moderation::snapshot('post',$p));
+ $oldTask=Moderation::enqueue('attachment',$a,'report');$wpdb->update(Store::table('tasks'),['state'=>'done','result'=>'{"risk":"high","complete":true,"findings":[{"field":"image","risk":"high"}]}'],['id'=>$oldTask]);
+ $plain=['url'=>$oldUrl,'file'=>''];imgcheck(Images::decorate($plain)===$plain,'unmodified media snapshots remain unchanged; no global reclassification');
+ imgcheck(Images::attachment_id($oldUrl)===$a,'custom OSS domain resolves to its original WordPress attachment');
+ $rect=[['x'=>.25,'y'=>.2,'w'=>.35,'h'=>.45,'mode'=>'solid']];
+ rejected(fn()=>Images::boxes([]),'empty edits cannot overwrite an image');rejected(fn()=>Images::boxes([['x'=>.9,'y'=>0,'w'=>.2,'h'=>.3,'mode'=>'solid']]),'out-of-bounds rectangles are rejected');
+ rejected(fn()=>Images::redact($a,str_repeat('0',64),$rect,'过期编辑'),'stale source fingerprints are rejected before writes');imgcheck(!OssClient::$uploads,'stale requests make no OSS write');
+ $wpdb->insert($wpdb->posts,['post_type'=>'attachment','post_status'=>'inherit','post_title'=>'共享原图的另一附件']);$shared=(int)$wpdb->insert_id;update_post_meta($shared,'_wp_attached_file',dirname($relative).'/photo-original.png');rejected(fn()=>Images::redact($a,$revision,$rect,'共享源图保护'),'shared files belonging to another attachment cannot be overwritten');imgcheck(OssClient::$objects===$beforeObjects&&!OssClient::$uploads,'shared-source guard preserves every object and other attachment');$wpdb->delete($wpdb->postmeta,['post_id'=>$shared]);$wpdb->delete($wpdb->posts,['ID'=>$shared]);clean_post_cache($shared);
+ OssClient::$denyAcl=true;rejected(fn()=>Images::redact($a,$revision,$rect,'权限异常'),'unreadable object ACL blocks all replacement');OssClient::$denyAcl=false;imgcheck(OssClient::$objects===$beforeObjects&&!OssClient::$uploads,'permission failure preserves every original object');
+ OssClient::$onAcl=static function()use($a,$meta){$changed=$meta;$changed['image_meta']=['caption'=>'外部并发更新'];update_post_meta($a,'_wp_attachment_metadata',$changed);};rejected(fn()=>Images::redact($a,$revision,$rect,'并发元数据更新'),'metadata changing during preparation aborts without overwriting it');imgcheck((get_post_meta($a,'_wp_attachment_metadata',true)['image_meta']['caption']??'')==='外部并发更新'&&OssClient::$objects===$beforeObjects,'concurrent external metadata and all original objects are preserved');update_post_meta($a,'_wp_attachment_metadata',$meta);
+ OssClient::$failAt=2;rejected(fn()=>Images::redact($a,$revision,$rect,'部分上传失败'),'partial OSS upload failure triggers rollback');OssClient::$failAt=0;
+ imgcheck(OssClient::$objects===$beforeObjects,'all existing OSS object bytes are restored after a partial failure');foreach($beforeLocal as $path=>$bytes)imgcheck(file_get_contents($path)===$bytes,'local originals remain intact after failed OSS synchronization: '.wp_basename($path));
+ imgcheck(get_post_meta($a,'_wp_attachment_metadata',true)===$meta&&!get_post_meta($a,'_jyc_image_revision',true),'failed saves preserve metadata and revision state');
+ OssClient::$uploads=[];$denyMeta=static function($check,$pid,$key)use($a){return $pid===$a && $key==='_jyc_image_revision'?false:$check;};add_filter('update_post_metadata',$denyMeta,10,5);rejected(fn()=>Images::redact($a,$revision,$rect,'元数据写入失败'),'metadata failure rolls file replacement back');remove_filter('update_post_metadata',$denyMeta,10);imgcheck(OssClient::$objects===$beforeObjects&&get_post_meta($a,'_wp_attachment_metadata',true)===$meta,'metadata failure preserves OSS bytes and original WordPress metadata');
+ OssClient::$uploads=[];wp_set_current_user(0);rejected(fn()=>Images::redact($a,$revision,$rect,'越权编辑'),'guests cannot redact media');wp_set_current_user(1);imgcheck(!OssClient::$uploads,'unauthorized edits make no OSS write');
+ update_post_meta($a,'_wp_attached_file','../unsafe.png');rejected(fn()=>Images::redact($a,$revision,$rect,'异常路径'),'path traversal metadata blocks image changes');update_post_meta($a,'_wp_attached_file',$relative);
+ OssClient::$uploads=[];OssClient::$deletes=[];$out=Images::redact($a,$revision,$rect,'');
+ imgcheck($out['files']===4&&count(OssClient::$uploads)===4,'raw metadata drives all four real files despite virtual OSS thumbnail URLs');
+ imgcheck(wp_get_attachment_url($a)===$oldUrl&&get_post_meta($a,'_wp_attached_file',true)===$relative&&get_post($a)->guid===$oldGuid,'original public URL, attached file and GUID remain unchanged');
+ imgcheck(!OssClient::$deletes,'successful redaction never deletes any original object key');
+ foreach(glob($dir.'/*.png') as $path){$key='uploads/'.substr($path,strlen($root)+1);imgcheck(OssClient::$objects[$key]===file_get_contents($path),'local/OSS bytes match for '.wp_basename($path));imgcheck(OssClient::$acls[$key]==='public-read'&&(OssClient::$headers[$key]['cache-control']??'')==='max-age=3600'&&(OssClient::$headers[$key]['x-oss-meta-owner']??'')==='preserve','access and cache/custom metadata preserved for '.wp_basename($path));$raster=new \Imagick($path);$color=$raster->getImagePixelColor((int)round($raster->getImageWidth()*.4),(int)round($raster->getImageHeight()*.4))->getColor();imgcheck($color['r']===29&&$color['g']===35&&$color['b']===39,'redaction is present in '.wp_basename($path));$raster->clear();}
+ imgcheck(Moderation::fingerprint(Moderation::snapshot('post',$p))!==$postFp,'related article fingerprint includes the edited image revision');
+ imgcheck($wpdb->get_var($wpdb->prepare('SELECT state FROM '.Store::table('tasks').' WHERE id=%d',$oldTask))==='stale','old image risk evidence is archived rather than reused');
+ imgcheck(Moderation::current_task('attachment',$a)->state==='queued'&&Moderation::current_task('post',$p)->state==='queued'&&Moderation::current_task('comment',$comment)->state==='queued','image, referencing article and comment are rechecked separately');
+ imgcheck(Moderation::current_task('post',$unrelated)===null,'unrelated same-basename content is not requeued');
+ imgcheck(get_post_status($p)==='draft'&&(string)get_comment($comment)->comment_approved==='0','redaction never automatically republishes hidden articles or comments');
+ $logs=$wpdb->get_results("SELECT detail FROM ".Store::table('audit')." WHERE event='image_redacted' AND object_ref='attachment:$a'");imgcheck(count($logs)===1,'one successful operation retains one explicit redaction audit');$log=json_decode($logs[0]->detail,true);$backup='/var/lib/wp-compliance-images/'.$log['backup'];imgcheck(is_file($backup.'/manifest.json')&&!str_starts_with(realpath($backup),realpath(ABSPATH).'/')&&((fileperms($backup)&0777)===0700),'original backups are private and outside the public web root');
+ $next=revision($a);unlink($file);$out=Images::redact($a,$next,[['x'=>.05,'y'=>.05,'w'=>.2,'h'=>.2,'mode'=>'mosaic']],'只在 OSS 保留的原图也可以再次编辑');imgcheck(is_file($file)&&wp_get_attachment_url($a)===$oldUrl,'missing local original is recovered from authoritative OSS bytes without changing URL');
+ $paint=new \ReflectionMethod(Images::class,'paint');
+ $pattern=new \Imagick();$pattern->newImage(128,80,'transparent','png');$draw=new \ImagickDraw();$draw->setFillColor('white');$draw->rectangle(20,0,127,79);$draw->setFillColor('black');$draw->rectangle(64,0,127,79);$pattern->drawImage($draw);$draw->clear();
+ $gaussian=[['x'=>.25,'y'=>.25,'w'=>.5,'h'=>.5,'mode'=>'gaussian']];
+ imgcheck(Images::boxes($gaussian)[0]['mode']==='gaussian','Gaussian blur is an accepted server-side mode');
+ $paint->invoke(null,$pattern,Images::boxes($gaussian));$edge=$pattern->getImagePixelColor(63,40)->getColor();$outside=$pattern->getImagePixelColor(25,40)->getColor();$alpha=$pattern->getImagePixelColor(5,40)->getColor(true);
+ imgcheck($edge['r']>10&&$edge['r']<245&&$edge['r']===$edge['g']&&$edge['g']===$edge['b'],'Gaussian blur produces smooth intermediate pixels rather than square blocks');
+ imgcheck($outside['r']===255&&(float)$outside['a']===1.0&&(float)($alpha['a']??1)===0.0&&$pattern->getImageWidth()===128&&$pattern->getImageHeight()===80,'blur keeps unselected pixels, outside transparency and dimensions intact');$pattern->clear();
+ foreach(['gaussian','mosaic'] as $mode){$opaque=new \Imagick();$opaque->newImage(128,80,'white','png');$d=new \ImagickDraw();$d->setFillColor('black');$d->rectangle(64,0,127,79);$opaque->drawImage($d);$before=$opaque->getImagePixelColor(5,20)->getColor();$paint->invoke(null,$opaque,Images::boxes([['x'=>.25,'y'=>.25,'w'=>.5,'h'=>.5,'mode'=>$mode]]));imgcheck($opaque->getImagePixelColor(5,20)->getColor()===$before,$mode.' preserves both RGB and alpha outside the selected region on opaque images');$opaque->clear();$d->clear();}
+ $mixed=new \Imagick();$mixed->newImage(128,80,'white','png');$paint->invoke(null,$mixed,Images::boxes([['x'=>.02,'y'=>.02,'w'=>.1,'h'=>.1,'mode'=>'solid'],['x'=>.3,'y'=>.3,'w'=>.3,'h'=>.3,'mode'=>'gaussian'],['x'=>.7,'y'=>.7,'w'=>.2,'h'=>.2,'mode'=>'mosaic']]));$kept=$mixed->getImagePixelColor(5,5)->getColor();imgcheck($kept['r']===29&&$kept['g']===35&&$kept['b']===39&&(float)$kept['a']===1.0,'later blur and mosaic overlays do not erase previously redacted regions');$mixed->clear();
+ rejected(fn()=>Images::boxes(array_fill(0,3,['x'=>0,'y'=>0,'w'=>1,'h'=>1,'mode'=>'gaussian'])),'excessive repeated full-frame Gaussian work is bounded');
+ $gaussian=[['x'=>.1,'y'=>.1,'w'=>.8,'h'=>.7,'mode'=>'gaussian']];$beforeGaussian=OssClient::$objects;$beforeGaussianFile=file_get_contents($file);$gaussianRevision=revision($a);
+ OssClient::$uploads=[];OssClient::$failAt=2;rejected(fn()=>Images::redact($a,$gaussianRevision,$gaussian,'高斯模糊同步失败回滚'),'Gaussian partial-upload errors are rolled back');OssClient::$failAt=0;
+ imgcheck(OssClient::$objects===$beforeGaussian&&file_get_contents($file)===$beforeGaussianFile,'failed Gaussian save preserves every remote object and local original');
+ $rasterMethod=new \ReflectionMethod(Images::class,'raster');$expected=$rasterMethod->invoke(null,$file);$paint->invoke(null,$expected,Images::boxes($gaussian));$expected->setImageFormat('png');$reference=new \Imagick();$reference->readImageBlob($expected->getImageBlob());$expected->clear();
+ OssClient::$uploads=[];OssClient::$deletes=[];$gaussianOut=Images::redact($a,$gaussianRevision,$gaussian,'高斯模糊合成边缘');$actual=new \Imagick($file);
+ imgcheck($actual->getImageSignature()===$reference->getImageSignature(),'saved full-resolution pixels match the protected-preview renderer exactly');$actual->clear();$reference->clear();
+ imgcheck($gaussianOut['files']===4&&count(OssClient::$uploads)===4&&!OssClient::$deletes,'Gaussian save updates all original and thumbnail versions without deleting old keys');
+ foreach(glob($dir.'/*.png') as $path){$key='uploads/'.substr($path,strlen($root)+1);imgcheck(OssClient::$objects[$key]===file_get_contents($path)&&OssClient::$acls[$key]==='public-read','Gaussian local/OSS bytes and access remain consistent: '.wp_basename($path));}
+ imgcheck(wp_get_attachment_url($a)===$oldUrl&&get_post_meta($a,'_wp_attached_file',true)===$relative&&get_post($a)->guid===$oldGuid,'Gaussian saves preserve public URLs, paths and attachment identity');
+ $missingRevision=revision($a);$beforeMissing=OssClient::$objects;OssClient::$uploads=[];
+ foreach([['AccessDenied',403],['NoSuchBucket',404],['',503],['',0]] as $failure){OssClient::$metaFailure=$failure;rejected(fn()=>Images::redact($a,$missingRevision,$rect,''),'OSS metadata failure '.json_encode($failure).' blocks every replacement');OssClient::$metaFailure=[];imgcheck(OssClient::$objects===$beforeMissing&&!OssClient::$uploads,'metadata failure preserves original bytes and makes no upload');}
+ $missingKey='uploads/'.substr($thumb,strlen($root)+1);unset(OssClient::$objects[$missingKey]);unlink($thumb);OssClient::$head404=true;
+ $missingOut=Images::redact($a,$missingRevision,$rect,'');OssClient::$head404=false;
+ imgcheck($missingOut['files']===4&&isset(OssClient::$objects[$missingKey])&&is_file($thumb),'HEAD 404 with an empty SDK error code rebuilds missing remote and local thumbnails');
+ imgcheck(OssClient::$objects[$missingKey]===file_get_contents($thumb)&&OssClient::$acls[$missingKey]==='public-read','rebuilt thumbnail uses matching local/OSS bytes and original-image access');
+ imgcheck(wp_get_attachment_url($a)===$oldUrl&&get_post($a)->guid===$oldGuid,'rebuilding missing thumbnails retains original URLs and attachment identity');
+ echo json_encode(['passed'=>count($checks),'tests'=>$checks],JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE).PHP_EOL;
+}finally{
+ $wpdb->query('ROLLBACK');wp_cache_flush();foreach(glob($dir.'/*')?:[] as $path)if(is_file($path))unlink($path);if(is_dir($dir))rmdir($dir);
+ foreach(array_diff(glob('/var/lib/wp-compliance-images/*')?:[],$beforeDirs) as $backup){foreach(glob($backup.'/*')?:[] as $path)if(is_file($path))unlink($path);rmdir($backup);}
+}
+}

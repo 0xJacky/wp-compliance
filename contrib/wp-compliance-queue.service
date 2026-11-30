@@ -1,0 +1,27 @@
+# Adjust the paths, user and PHP version, then:
+#   cp wp-compliance-queue.service /etc/systemd/system/ && systemctl enable --now wp-compliance-queue
+[Unit]
+Description=WordPress content review queue dispatcher
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/site
+ExecStart=/usr/bin/python3 /var/www/site/wp-content/plugins/compliance/bin/queue-runner.py --php /usr/bin/php --wp /usr/local/bin/wp --path /var/www/site
+Restart=always
+RestartSec=5
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=90
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+MemoryMax=1536M
+TasksMax=24
+
+[Install]
+WantedBy=multi-user.target

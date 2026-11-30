@@ -1,0 +1,61 @@
+name: compliance-dev
+services:
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: compliance_test
+      MYSQL_USER: compliance_test
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Run python3 init.py first}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Run python3 init.py first}
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  wordpress:
+    image: wordpress:7.1.3-php8.2-apache
+    ports:
+      - "127.0.0.1:18082:80"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: &wordpress-env
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_NAME: compliance_test
+      WORDPRESS_DB_USER: compliance_test
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD:?Run python3 init.py first}
+      JYC_LOCAL_TEST: "1"
+      WORDPRESS_DEBUG: "1"
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_ENVIRONMENT_TYPE', 'local');
+        define('WP_HOME', 'http://localhost:18082');
+        define('WP_SITEURL', 'http://localhost:18082');
+        define('DISABLE_WP_CRON', true);
+        define('WP_DEBUG_LOG', true);
+        define('WP_DEBUG_DISPLAY', false);
+    volumes:
+      - wordpress:/var/www/html
+      - ../plugin:/var/www/html/wp-content/plugins/compliance:ro
+      - ./mock-provider.php:/var/www/html/wp-content/mu-plugins/jyc-local-mock.php:ro
+      - ../tests:/tests:ro
+      - image_backups:/var/lib/wp-compliance-images
+  worker:
+    image: wordpress:7.1.3-php8.2-apache
+    user: www-data
+    entrypoint: ["sh", "-c", "while true; do php /tests/worker.php; sleep 5; done"]
+    depends_on:
+      - wordpress
+    environment: *wordpress-env
+    profiles: ["worker"]
+    volumes:
+      - wordpress:/var/www/html
+      - ../plugin:/var/www/html/wp-content/plugins/compliance:ro
+      - ./mock-provider.php:/var/www/html/wp-content/mu-plugins/jyc-local-mock.php:ro
+      - ../tests:/tests:ro
+      - image_backups:/var/lib/wp-compliance-images
+volumes:
+  db:
+  wordpress:
+  image_backups:

@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.pyc
+
+# Local credentials written by dev/init.py
+dev/.env
+tests/admin-password
+
+# Build and test output
+dist/
+*.zip
+tests/*.result.json

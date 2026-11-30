@@ -1,0 +1,35 @@
+.jyc-image-editor:not([open]){display:none}.jyc-image-editor{box-sizing:border-box;width:min(1080px,calc(100vw - 32px));max-height:calc(100dvh - 32px);margin:auto;padding:24px;border:1px solid #c3c4c7;border-radius:8px;background:#fff;color:#1d2327;box-shadow:0 12px 48px rgb(0 0 0 / .2);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow:auto}.jyc-image-editor::backdrop{background:rgb(0 0 0 / .45)}.jyc-image-editor header{display:flex;justify-content:space-between;align-items:center;gap:16px}.jyc-image-editor h2{flex:1;margin:0;font-size:22px;line-height:1.4}.jyc-image-editor header [data-image-close]{width:40px;height:40px;padding:0;border:0;background:transparent;color:#50575e;font-size:26px;cursor:pointer}.jyc-image-editor p{margin:12px 0}.jyc-image-tools,.jyc-image-editor footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}.jyc-image-tools label{display:flex;align-items:center;gap:8px}.jyc-image-editor .button,.jyc-image-editor select,.jyc-image-editor input{box-sizing:border-box;min-height:40px;font-size:14px;line-height:1.5;border-radius:4px}.jyc-image-editor .button{padding:8px 14px}.jyc-image-editor select{padding:4px 28px 4px 12px}.jyc-image-canvas{display:flex;justify-content:center;align-items:flex-start;max-height:max(180px,calc(100dvh - 440px));overflow:auto;border:1px solid #c3c4c7;background:#f0f0f1}.jyc-image-canvas canvas{display:block;max-width:100%;max-height:max(180px,calc(100dvh - 440px));width:auto;height:auto;cursor:crosshair;touch-action:none}.jyc-image-reason{display:flex;align-items:center;gap:12px;margin-top:16px;font-weight:600}.jyc-image-reason input{flex:1;min-width:0;padding:8px 12px;font-weight:400}.jyc-image-feedback{padding:10px 12px;border:1px solid #a7aaad;border-radius:4px;background:#f6f7f7;overflow-wrap:anywhere}.jyc-image-feedback[data-type=info]{padding:0;border:0;background:transparent;color:#50575e}.jyc-image-feedback[data-type=error]{border-color:#b32d2e;background:#fcf0f0;color:#8a2424}.jyc-image-feedback[data-type=warning]{border-color:#c99825;background:#fff8e5;color:#634400}.jyc-image-feedback[data-type=success]{border-color:#68a778;background:#edf7ef;color:#205c30}.jyc-image-editor [hidden]{display:none!important}.jyc-image-editor [data-image-choices]{display:flex;flex-wrap:wrap;gap:8px}.jyc-image-editor [data-image-choices]>p{width:100%}.jyc-image-editor button:disabled{cursor:wait}.jyc-image-editor .description{color:#50575e}.jyc-image-editor[aria-busy=true] canvas{cursor:wait}body:has(.jyc-image-editor[open]){overflow:hidden}@media(max-width:782px){.jyc-image-editor{padding:18px}.jyc-image-editor .button,.jyc-image-editor select,.jyc-image-editor input{min-height:44px;font-size:16px}.jyc-image-reason{align-items:stretch;flex-direction:column}.jyc-image-editor h2{font-size:20px}}
+
+.jyc-image-surface .jyc-image-switcher{display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:12px;margin:12px 0 16px}.jyc-image-switcher .button{flex:none;min-height:40px;white-space:nowrap}.jyc-image-switcher [data-image-position]{min-width:0;text-align:center;overflow-wrap:anywhere;font-weight:600}.jyc-image-switcher button:disabled{cursor:default}.jyc-image-switcher .button:focus-visible{outline:none;box-shadow:none;text-decoration:underline}@media(max-width:600px){.jyc-image-surface .jyc-image-switcher{gap:8px}.jyc-image-switcher .button{padding-inline:10px;min-height:44px}.jyc-image-switcher [data-image-position]{font-size:13px}}
+.jyc-image-inline .jyc-image-reason,.jyc-image-inline [data-image-workspace]>footer{display:none}
+
+/* Image area placeholder while the original loads; the editor itself is visible immediately. */
+.jyc-image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 240px;
+  margin: 0;
+  color: #50575e;
+}
+.jyc-image-placeholder[hidden],
+.jyc-image-canvas canvas[hidden] {
+  display: none;
+}
+
+/* Zoom controls; a zoomed image scrolls inside its frame instead of being centred. */
+.jyc-image-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.jyc-image-zoom [data-image-zoom-level] {
+  min-width: 5.5em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.jyc-image-canvas[data-zoomed] {
+  justify-content: flex-start;
+}

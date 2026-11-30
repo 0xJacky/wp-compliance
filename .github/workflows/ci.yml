@@ -1,0 +1,64 @@
+name: CI and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          coverage: none
+
+      - name: PHP syntax
+        run: find plugin dev tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Start the local site
+        run: |
+          python3 dev/init.py
+          docker compose -f dev/compose.yaml up -d
+          for _ in $(seq 60); do
+            docker compose -f dev/compose.yaml exec -T wordpress test -f /var/www/html/wp-config.php && break
+            sleep 2
+          done
+          docker compose -f dev/compose.yaml exec -T wordpress php /tests/bootstrap.php
+
+      - name: Tests
+        run: |
+          scripts/run-tests.sh
+          python3 tests/pool-supervisor.py
+
+      - name: Package
+        run: python3 scripts/package.py
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version and package
+        run: |
+          python3 scripts/package.py
+          test -f "dist/compliance-${GITHUB_REF_NAME#v}.zip"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/compliance-*.zip dist/SHA256SUMS \
+            --title "Compliance ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
