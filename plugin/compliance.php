@@ -4,7 +4,7 @@
  * Plugin Name: Compliance
  * Plugin URI: https://github.com/0xJacky/wp-compliance
  * Description: 阿里云手机号认证、发布审核及可续跑的历史图文审查。
- * Version: 0.3.16
+ * Version: 0.3.17
  * Requires at least: 6.6
  * Requires PHP: 8.2
  * Author: Jacky
@@ -17,7 +17,7 @@
 namespace Compliance;
 
 defined('ABSPATH') || exit();
-const VERSION = '0.3.16';
+const VERSION = '0.3.17';
 const FILE = __FILE__;
 foreach (
     ['vault', 'store', 'provider', 'phone', 'url-rules', 'moderation', 'presentation', 'worker', 'images', 'admin']

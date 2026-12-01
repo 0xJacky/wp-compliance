@@ -206,6 +206,7 @@ final class Moderation
         $fields = [];
         $images = [];
         $uncovered = [];
+        $found = [];
         if ($kind === 'post' || $kind === 'attachment') {
             $p = get_post($id);
             if (!$p) {
@@ -257,6 +258,7 @@ final class Moderation
                 if ($thumb) {
                     $urls[] = (string) wp_get_attachment_url($thumb);
                 }
+                $sources = [];
                 foreach (array_unique(array_filter($urls)) as $url) {
                     $url = html_entity_decode($url, ENT_QUOTES, 'UTF-8');
                     if (str_starts_with($url, '//')) {
@@ -264,7 +266,11 @@ final class Moderation
                     } elseif (str_starts_with($url, '/')) {
                         $url = home_url($url);
                     }
-                    $aid = attachment_url_to_postid($url);
+                    $sources[] = $url;
+                }
+                $found = Images::attachments_for($sources);
+                foreach ($sources as $url) {
+                    $aid = $found[$url]['core'];
                     $file = $aid ? get_attached_file($aid) : '';
                     $images[] = [
                         'attachment' => $aid,
@@ -284,6 +290,7 @@ final class Moderation
             foreach (array_unique($m[1]) as $url) {
                 $images[] = ['url' => html_entity_decode($url, ENT_QUOTES, 'UTF-8'), 'file' => ''];
             }
+            $found = Images::attachments_for(array_column($images, 'url'));
         } elseif ($kind === 'profile') {
             $u = get_userdata($id);
             if (!$u) {
@@ -298,7 +305,10 @@ final class Moderation
         } else {
             return null;
         }
-        $images = array_map([Images::class, 'decorate'], $images);
+        $images = array_map(
+            static fn($image) => Images::decorate($image, $found[$image['url']]['id'] ?? null),
+            $images,
+        );
         return [
             'fields' => $fields,
             'images' => $images,

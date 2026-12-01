@@ -3,7 +3,7 @@ Tags: comments, phone, moderation, privacy
 Requires at least: 6.6
 Tested up to: 7.1.3
 Requires PHP: 8.2
-Stable tag: 0.3.16
+Stable tag: 0.3.17
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -23,6 +23,9 @@ Phone numbers are sent to PNVS; selected content and images to content moderatio
 4. Configure and enable through the administrator menu after testing. Phone login opens in a dialog; no separate login Page is required.
 
 == Changelog ==
+
+= 0.3.17 =
+* The post list, the editor and the review queue no longer look up every image on its own: all images in an article are matched to the media library in one pass, so lists with image-heavy articles load much faster. Review results and fingerprints are unchanged.
 
 = 0.3.16 =
 * Uploads by people who may use the media library (and by WP-CLI) are no longer refused: the attachment is stored with its own title and checked afterwards, and a notice in the administration says which uploads need a decision. Uploads by visitors without that permission are still checked before they are stored. Publication checks are unchanged.

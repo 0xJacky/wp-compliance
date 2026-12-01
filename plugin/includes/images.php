@@ -1250,47 +1250,128 @@ final class Images
     }
     public static function attachment_id(string $url): int
     {
-        global $wpdb;
-        $id = attachment_url_to_postid($url);
-        if ($id) {
-            return $id;
-        }
-        foreach (self::upload_relatives($url) as $relative) {
-            $id = (int) $wpdb->get_var(
-                $wpdb->prepare(
-                    "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key='_wp_attached_file' AND meta_value=%s LIMIT 1",
-                    $relative,
-                ),
-            );
-            if ($id) {
-                return $id;
+        return self::attachments_for([$url])[$url]['id'];
+    }
+    /**
+     * The attachments behind a list of image URLs, read in one pass: looking each image up on its
+     * own scans every attachment path again, which made long articles and the post list slow.
+     *
+     * @param string[] $urls
+     * @return array<string,array{core:int,id:int}> For each URL what attachment_url_to_postid()
+     *         returns, and the attachment found when OSS, edited and resized files count too.
+     */
+    public static function attachments_for(array $urls): array
+    {
+        // A site or plugin that filters core's lookup keeps its say.
+        $filtered = has_filter('pre_attachment_url_to_postid') || has_filter('attachment_url_to_postid');
+        $plans = [];
+        $paths = [];
+        foreach (array_unique($urls) as $url) {
+            $plan = ['url' => $url, 'core' => $filtered ? null : self::core_path($url), 'relatives' => []];
+            if ($plan['core'] !== null) {
+                $paths[] = $plan['core'];
             }
+            foreach (self::upload_relatives($url) as $relative) {
+                // Local resized URLs have a distinct key; raw metadata is authoritative, never filtered OSS URLs.
+                $stem = preg_replace('/-\d+x\d+(?=\.[^.]+$)/', '', $relative);
+                $plan['relatives'][] = [$relative, $stem];
+                array_push($paths, $relative, $stem);
+            }
+            $plans[] = $plan;
+        }
+        $ids = self::attached_ids($paths);
+        $aliases = null;
+        $found = [];
+        foreach ($plans as $plan) {
+            $core =
+                $plan['core'] === null ? attachment_url_to_postid($plan['url']) : $ids['p' . $plan['core']] ?? 0;
+            $id = $core;
+            foreach ($id ? [] : $plan['relatives'] as [$relative, $stem]) {
+                $id = $ids['p' . $relative] ?? 0;
+                if (!$id) {
+                    $aliases ??= self::alias_rows();
+                    foreach ($aliases as [$owner, $names]) {
+                        if (in_array($relative, $names, true)) {
+                            $id = $owner;
+                            break;
+                        }
+                    }
+                }
+                $id = $id ?: $ids['p' . $stem] ?? 0;
+                if ($id) {
+                    break;
+                }
+            }
+            $found[$plan['url']] = ['core' => $core, 'id' => $id];
+        }
+        $owners = array_filter(array_unique(array_column($found, 'id')));
+        if ($owners) {
+            update_meta_cache('post', array_values($owners));
+        }
+        return $found;
+    }
+    /** The path attachment_url_to_postid() looks up for a URL. */
+    private static function core_path(string $url): string
+    {
+        $dir = wp_get_upload_dir();
+        $scheme = wp_parse_url($dir['url'], PHP_URL_SCHEME);
+        $given = parse_url($url, PHP_URL_SCHEME);
+        if ($given && $given !== $scheme) {
+            $url = str_replace($given, (string) $scheme, $url);
+        }
+        $base = $dir['baseurl'] . '/';
+        return str_starts_with($url, $base) ? substr($url, strlen($base)) : $url;
+    }
+    /**
+     * Attachment ids by stored path, keyed 'p' . path so numeric names stay strings. An exact match
+     * wins; names that match only by the column's collation keep the per-path lookup.
+     *
+     * @param string[] $paths
+     * @return array<string,int>
+     */
+    private static function attached_ids(array $paths): array
+    {
+        global $wpdb;
+        $query = static function (array $paths, string $limit = '') use ($wpdb): ?array {
+            $marks = implode(',', array_fill(0, count($paths), '%s'));
             $rows = $wpdb->get_results(
                 $wpdb->prepare(
-                    "SELECT post_id,meta_value FROM {$wpdb->postmeta} WHERE meta_key='_jyc_image_aliases' AND meta_value LIKE %s",
-                    '%' . $wpdb->esc_like($relative) . '%',
+                    "SELECT post_id,meta_value FROM {$wpdb->postmeta} WHERE meta_key='_wp_attached_file' AND meta_value IN ($marks) ORDER BY meta_id$limit",
+                    $paths,
                 ),
             );
-            foreach ($rows as $row) {
-                if (in_array($relative, (array) maybe_unserialize($row->meta_value), true)) {
-                    return (int) $row->post_id;
-                }
+            return $wpdb->last_error ? null : $rows;
+        };
+        $ids = [];
+        foreach (array_chunk(array_values(array_unique($paths)), 500) as $chunk) {
+            $rows = $query($chunk);
+            foreach ($rows ?? [] as $row) {
+                $ids['p' . $row->meta_value] ??= (int) $row->post_id;
             }
-            // Local resized URLs have a distinct key; raw metadata is authoritative, never filtered OSS URLs.
-            $stem = preg_replace('/-\d+x\d+(?=\.[^.]+$)/', '', $relative);
-            if ($stem !== $relative) {
-                $id = (int) $wpdb->get_var(
-                    $wpdb->prepare(
-                        "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key='_wp_attached_file' AND meta_value=%s LIMIT 1",
-                        $stem,
-                    ),
-                );
-                if ($id) {
-                    return $id;
+            $left = array_values(array_filter($chunk, static fn($path) => !isset($ids['p' . $path])));
+            // One unreadable path fails the whole query, so then each path is asked for alone.
+            if ($rows === [] || !$left || ($rows && $query($left, ' LIMIT 1') === [])) {
+                continue;
+            }
+            foreach ($left as $path) {
+                $match = $query([$path], ' LIMIT 1');
+                if ($match) {
+                    $ids['p' . $path] = (int) $match[0]->post_id;
                 }
             }
         }
-        return 0;
+        return $ids;
+    }
+    /** Edited images and the file names they replaced: [attachment id, names]. */
+    private static function alias_rows(): array
+    {
+        global $wpdb;
+        return array_map(
+            static fn($row) => [(int) $row->post_id, (array) maybe_unserialize($row->meta_value)],
+            $wpdb->get_results(
+                "SELECT post_id,meta_value FROM {$wpdb->postmeta} WHERE meta_key='_jyc_image_aliases' ORDER BY meta_id",
+            ),
+        );
     }
     /** Digests by file and stat signature for this request. */
     private static array $digests = [];
@@ -1329,9 +1410,10 @@ final class Images
         }
         return self::$digests[$key] = $digest;
     }
-    public static function decorate(array $image): array
+    /** @param int|null $found The attachment attachments_for() found for the URL, when already looked up. */
+    public static function decorate(array $image, ?int $found = null): array
     {
-        $id = (int) ($image['attachment'] ?? 0) ?: self::attachment_id((string) ($image['url'] ?? ''));
+        $id = (int) ($image['attachment'] ?? 0) ?: $found ?? self::attachment_id((string) ($image['url'] ?? ''));
         $revision = $id ? (string) get_post_meta($id, '_jyc_image_revision', true) : '';
         if ($revision !== '') {
             $file = get_attached_file($id);
